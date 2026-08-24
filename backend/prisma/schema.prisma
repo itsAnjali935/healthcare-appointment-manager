@@ -1,0 +1,316 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ───────────────────────────────────────────────
+
+enum Role {
+  PATIENT
+  DOCTOR
+  ADMIN
+}
+
+enum AppointmentStatus {
+  HELD
+  CONFIRMED
+  COMPLETED
+  CANCELLED
+  RESCHEDULED
+}
+
+enum AiSummaryType {
+  PRE_VISIT
+  POST_VISIT
+}
+
+enum AiSummaryStatus {
+  PENDING
+  COMPLETED
+  FAILED
+}
+
+enum NotificationType {
+  BOOKING_CONFIRMATION
+  APPOINTMENT_REMINDER
+  CANCELLATION
+  LEAVE_NOTIFICATION
+  MEDICATION_REMINDER
+  RESCHEDULE
+}
+
+enum NotificationChannel {
+  EMAIL
+  IN_APP
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+enum CalendarEventStatus {
+  CREATED
+  UPDATED
+  DELETED
+  FAILED
+}
+
+enum ReminderStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+// ─── Models ──────────────────────────────────────────────
+
+model User {
+  id            String   @id @default(uuid())
+  email         String   @unique
+  passwordHash  String
+  role          Role
+  firstName     String
+  lastName      String
+  phone         String?
+  isActive      Boolean  @default(true)
+
+  googleCalendarRefreshToken String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  patient       Patient?
+  doctor        Doctor?
+  notifications Notification[]
+  calendarEvents CalendarEvent[]
+
+  @@index([email])
+  @@index([role])
+}
+
+model Patient {
+  id             String   @id @default(uuid())
+  userId         String   @unique
+  dateOfBirth    DateTime?
+  gender         String?
+  address        String?
+  medicalHistory String?
+
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  appointments   Appointment[]
+  prescriptions  Prescription[]
+  medicationReminders MedicationReminder[]
+
+  @@index([userId])
+}
+
+model Doctor {
+  id               String   @id @default(uuid())
+  userId           String   @unique
+  specialisationId String
+  licenseNumber    String   @unique
+  bio              String?
+  isActive         Boolean  @default(true)
+
+  user             User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  specialisation   Specialisation @relation(fields: [specialisationId], references: [id])
+  workingHours     DoctorWorkingHours[]
+  leaves           DoctorLeave[]
+  appointments     Appointment[]
+  visitNotes       VisitNote[]
+  prescriptions    Prescription[]
+
+  @@index([userId])
+  @@index([specialisationId])
+  @@index([isActive])
+}
+
+model Specialisation {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  doctors Doctor[]
+}
+
+model DoctorWorkingHours {
+  id                  String @id @default(uuid())
+  doctorId            String
+  dayOfWeek           Int    // 0=Sunday, 6=Saturday
+  startTime           String // "09:00" format
+  endTime             String // "17:00" format
+  slotDurationMinutes Int    @default(30)
+
+  doctor Doctor @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+
+  @@unique([doctorId, dayOfWeek])
+  @@index([doctorId])
+}
+
+model DoctorLeave {
+  id        String   @id @default(uuid())
+  doctorId  String
+  leaveDate DateTime @db.Date
+  reason    String?
+  createdAt DateTime @default(now())
+
+  doctor Doctor @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+
+  @@unique([doctorId, leaveDate])
+  @@index([doctorId, leaveDate])
+}
+
+model Appointment {
+  id                String            @id @default(uuid())
+  patientId         String
+  doctorId          String
+  appointmentDate   DateTime          @db.Date
+  startTime         DateTime          @db.Timestamptz()
+  endTime           DateTime          @db.Timestamptz()
+  status            AppointmentStatus @default(HELD)
+  holdExpiresAt     DateTime?         @db.Timestamptz()
+  cancellationReason String?
+  rescheduledFromId String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  patient        Patient      @relation(fields: [patientId], references: [id])
+  doctor         Doctor       @relation(fields: [doctorId], references: [id])
+  rescheduledFrom Appointment? @relation("RescheduledAppointments", fields: [rescheduledFromId], references: [id])
+  rescheduledTo   Appointment[] @relation("RescheduledAppointments")
+
+  symptoms     Symptom?
+  aiSummaries  AiSummary[]
+  visitNote    VisitNote?
+  prescriptions Prescription[]
+  calendarEvents CalendarEvent[]
+
+  @@index([doctorId, appointmentDate, status])
+  @@index([patientId, status])
+  @@index([status, holdExpiresAt])
+  @@index([doctorId, startTime])
+}
+
+model Symptom {
+  id            String   @id @default(uuid())
+  appointmentId String   @unique
+  description   String
+  createdAt     DateTime @default(now())
+
+  appointment Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+}
+
+model AiSummary {
+  id            String         @id @default(uuid())
+  appointmentId String
+  type          AiSummaryType
+  prompt        String
+  response      String?
+  status        AiSummaryStatus @default(PENDING)
+  errorMessage  String?
+  createdAt     DateTime        @default(now())
+
+  appointment Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+
+  @@unique([appointmentId, type])
+  @@index([appointmentId])
+  @@index([status])
+}
+
+model VisitNote {
+  id            String   @id @default(uuid())
+  appointmentId String   @unique
+  doctorId      String
+  clinicalNotes String
+  diagnosis     String?
+  createdAt     DateTime @default(now())
+
+  appointment  Appointment   @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  doctor       Doctor        @relation(fields: [doctorId], references: [id])
+  prescriptions Prescription[]
+}
+
+model Prescription {
+  id            String   @id @default(uuid())
+  appointmentId String
+  visitNoteId   String?
+  patientId     String
+  doctorId      String
+  medications   Json     // [{name, dosage, frequency, duration, instructions}]
+  notes         String?
+  createdAt     DateTime @default(now())
+
+  appointment Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  visitNote   VisitNote?  @relation(fields: [visitNoteId], references: [id])
+  patient     Patient     @relation(fields: [patientId], references: [id])
+  doctor      Doctor      @relation(fields: [doctorId], references: [id])
+  reminders   MedicationReminder[]
+
+  @@index([patientId])
+  @@index([appointmentId])
+}
+
+model MedicationReminder {
+  id              String         @id @default(uuid())
+  prescriptionId  String
+  patientId       String
+  medicationName  String
+  scheduledAt     DateTime       @db.Timestamptz()
+  status          ReminderStatus @default(PENDING)
+  retryCount      Int            @default(0)
+  createdAt       DateTime       @default(now())
+
+  prescription Prescription @relation(fields: [prescriptionId], references: [id], onDelete: Cascade)
+  patient      Patient      @relation(fields: [patientId], references: [id])
+
+  @@index([scheduledAt, status])
+  @@index([patientId])
+  @@index([prescriptionId])
+}
+
+model Notification {
+  id           String             @id @default(uuid())
+  userId       String
+  type         NotificationType
+  channel      NotificationChannel @default(EMAIL)
+  subject      String
+  body         String
+  status       NotificationStatus  @default(PENDING)
+  retryCount   Int                 @default(0)
+  errorMessage String?
+  sentAt       DateTime?
+  createdAt    DateTime            @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([status, createdAt])
+  @@index([type])
+}
+
+model CalendarEvent {
+  id            String             @id @default(uuid())
+  appointmentId String
+  userId        String
+  googleEventId String?
+  calendarId    String?            @default("primary")
+  status        CalendarEventStatus @default(CREATED)
+  errorMessage  String?
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+
+  appointment Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([appointmentId])
+  @@index([userId])
+  @@index([googleEventId])
+}
