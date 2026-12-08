@@ -305,6 +305,5 @@ Services:
 
 ---
 
-## 📄 License
-
-MIT
+## Developed By 
+Anjali Kumari
