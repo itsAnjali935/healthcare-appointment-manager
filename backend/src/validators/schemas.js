@@ -48,12 +48,36 @@ const specialisationSchema = z.object({
   description: z.string().optional(),
 });
 
+// ─── Profile & Password ───
+const updateProfileSchema = z.object({
+  firstName: z.string().min(1, 'First name is required').max(50).optional(),
+  lastName: z.string().min(1, 'Last name is required').max(50).optional(),
+  phone: z.string().max(30).optional().nullable(),
+  dateOfBirth: z.string().optional().nullable(),
+  gender: z.string().max(30).optional().nullable(),
+  address: z.string().max(255).optional().nullable(),
+  medicalHistory: z.string().max(2000).optional().nullable(),
+  bio: z.string().max(2000).optional().nullable(),
+});
+
+const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1, 'Current password is required'),
+  newPassword: z.string().min(8, 'New password must be at least 8 characters'),
+});
+
+const updateUserStatusSchema = z.object({
+  isActive: z.boolean(),
+});
+
 // ─── Working Hours ───
 const workingHoursSchema = z.object({
   dayOfWeek: z.number().int().min(0).max(6),
   startTime: z.string().regex(/^\d{2}:\d{2}$/, 'Format: HH:MM'),
   endTime: z.string().regex(/^\d{2}:\d{2}$/, 'Format: HH:MM'),
   slotDurationMinutes: z.number().int().min(5).max(120).default(30),
+}).refine((data) => data.startTime < data.endTime, {
+  message: 'End time must be after start time',
+  path: ['endTime'],
 });
 
 // ─── Leave ───
@@ -118,6 +142,9 @@ module.exports = {
   registerSchema,
   loginSchema,
   refreshSchema,
+  updateProfileSchema,
+  changePasswordSchema,
+  updateUserStatusSchema,
   createDoctorSchema,
   updateDoctorSchema,
   specialisationSchema,

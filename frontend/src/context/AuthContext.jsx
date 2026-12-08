@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import api from '../api/client';
 
 const AuthContext = createContext(null);
@@ -7,14 +7,50 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    const stored = localStorage.getItem('user');
-    const token = localStorage.getItem('accessToken');
-    if (stored && token) {
-      setUser(JSON.parse(stored));
-    }
-    setLoading(false);
+  const clearSession = useCallback(() => {
+    localStorage.removeItem('accessToken');
+    localStorage.removeItem('refreshToken');
+    localStorage.removeItem('user');
+    setUser(null);
   }, []);
+
+  const refreshProfile = useCallback(async () => {
+    const { data } = await api.get('/auth/me');
+    localStorage.setItem('user', JSON.stringify(data));
+    setUser(data);
+    return data;
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+
+    async function init() {
+      const stored = localStorage.getItem('user');
+      const token = localStorage.getItem('accessToken');
+
+      if (stored && token) {
+        try {
+          setUser(JSON.parse(stored));
+          const { data } = await api.get('/auth/me');
+          if (active) {
+            localStorage.setItem('user', JSON.stringify(data));
+            setUser(data);
+          }
+        } catch {
+          if (active) clearSession();
+        }
+      } else {
+        clearSession();
+      }
+
+      if (active) setLoading(false);
+    }
+
+    init();
+    return () => {
+      active = false;
+    };
+  }, [clearSession]);
 
   const login = async (email, password) => {
     const { data } = await api.post('/auth/login', { email, password });
@@ -35,14 +71,11 @@ export function AuthProvider({ children }) {
   };
 
   const logout = () => {
-    localStorage.removeItem('accessToken');
-    localStorage.removeItem('refreshToken');
-    localStorage.removeItem('user');
-    setUser(null);
+    clearSession();
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout }}>
+    <AuthContext.Provider value={{ user, setUser, loading, login, register, logout, refreshProfile }}>
       {children}
     </AuthContext.Provider>
   );

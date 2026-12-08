@@ -1,7 +1,13 @@
 const express = require('express');
 const { authenticate } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
-const { registerSchema, loginSchema, refreshSchema } = require('../validators/schemas');
+const {
+  registerSchema,
+  loginSchema,
+  refreshSchema,
+  updateProfileSchema,
+  changePasswordSchema,
+} = require('../validators/schemas');
 const authService = require('../services/auth.service');
 const { asyncHandler } = require('../utils/helpers');
 
@@ -29,6 +35,22 @@ router.post('/refresh', validate(refreshSchema), asyncHandler(async (req, res) =
 router.get('/me', authenticate, asyncHandler(async (req, res) => {
   const profile = await authService.getProfile(req.user.id);
   res.json(profile);
+}));
+
+// PUT /api/auth/me
+router.put('/me', authenticate, validate(updateProfileSchema), asyncHandler(async (req, res) => {
+  const profile = await authService.updateProfile(req.user.id, req.body);
+  res.json({ message: 'Profile updated', user: profile });
+}));
+
+// PUT /api/auth/password
+router.put('/password', authenticate, validate(changePasswordSchema), asyncHandler(async (req, res) => {
+  const result = await authService.changePassword(
+    req.user.id,
+    req.body.currentPassword,
+    req.body.newPassword
+  );
+  res.json(result);
 }));
 
 module.exports = router;

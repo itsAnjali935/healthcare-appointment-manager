@@ -7,7 +7,8 @@ class AiService {
   constructor() {
     this.genAI = null;
     this.model = null;
-    if (env.GEMINI_API_KEY) {
+    const isRealKey = env.GEMINI_API_KEY && !env.GEMINI_API_KEY.startsWith('your-');
+    if (isRealKey) {
       try {
         this.genAI = new GoogleGenerativeAI(env.GEMINI_API_KEY);
         this.model = this.genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
@@ -16,7 +17,7 @@ class AiService {
         logger.warn('Gemini AI initialization failed:', err.message);
       }
     } else {
-      logger.warn('GEMINI_API_KEY not set. AI features will use mock responses.');
+      logger.warn('GEMINI_API_KEY not set. AI features will use fallback summaries.');
     }
   }
 
@@ -115,25 +116,36 @@ class AiService {
 
   async _generate(prompt) {
     if (!this.model) {
-      // Mock response for development
-      logger.info('Using mock AI response (no API key configured)');
-      if (prompt.includes('urgency level')) {
-        return JSON.stringify({
-          urgencyLevel: 'Medium',
-          chiefComplaint: 'Patient reports symptoms requiring medical attention',
-          suggestedQuestions: [
-            'When did the symptoms first appear?',
-            'Have you taken any medication for these symptoms?',
-            'Do you have any known allergies or pre-existing conditions?',
-          ],
-        });
-      }
-      return 'Based on your visit, here is a summary of your consultation. Please follow the prescribed medication schedule and attend your follow-up appointment as directed by your doctor. Contact your healthcare provider if symptoms persist or worsen.';
+      return this._fallbackResponse(prompt);
     }
 
-    const result = await this.model.generateContent(prompt);
-    const response = result.response;
-    return response.text();
+    try {
+      const structuredPrompt = prompt.includes('urgency level')
+        ? `${prompt}\nRespond strictly as valid JSON without markdown code fences using keys: urgencyLevel ("Low" | "Medium" | "High"), chiefComplaint (string), suggestedQuestions (array of 3 strings).`
+        : prompt;
+      const result = await this.model.generateContent(structuredPrompt);
+      const text = result.response.text();
+      return text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    } catch (err) {
+      logger.warn('Gemini generation failed, using fallback summary:', err.message);
+      return this._fallbackResponse(prompt);
+    }
+  }
+
+  _fallbackResponse(prompt) {
+    logger.info('Using fallback AI response');
+    if (prompt.includes('urgency level')) {
+      return JSON.stringify({
+        urgencyLevel: 'Medium',
+        chiefComplaint: 'Patient reports symptoms requiring medical evaluation',
+        suggestedQuestions: [
+          'When did the symptoms first appear and how have they progressed?',
+          'Have you taken any medication or tried any remedies for these symptoms?',
+          'Do you have any known allergies or pre-existing medical conditions?',
+        ],
+      });
+    }
+    return 'Based on your visit, please follow the clinical advice and prescribed medication schedule discussed with your physician. Contact your healthcare provider if symptoms persist or worsen.';
   }
 }
 

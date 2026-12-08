@@ -1,6 +1,9 @@
 import { useState, useEffect } from 'react';
 import api from '../../api/client';
 import toast from 'react-hot-toast';
+import EmptyState from '../../components/ui/EmptyState';
+import { IconCalendarOff, IconAlert } from '../../components/ui/Icons';
+import { formatDateUTC, getLocalDateStr, getApiErrorMessage } from '../../utils/formatters';
 
 export default function ManageLeave() {
   const [doctors, setDoctors] = useState([]);
@@ -11,102 +14,171 @@ export default function ManageLeave() {
   const [reason, setReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  useEffect(() => { loadDoctors(); }, []);
-  useEffect(() => { if (selectedDoc) loadLeaves(); }, [selectedDoc]);
+  useEffect(() => {
+    loadDoctors();
+  }, []);
+
+  useEffect(() => {
+    if (selectedDoc) loadLeaves();
+  }, [selectedDoc]);
 
   const loadDoctors = async () => {
     try {
       const { data } = await api.get('/admin/doctors');
-      setDoctors(data || []);
-      if (data?.length > 0) setSelectedDoc(data[0].id);
-    } catch {} finally { setLoading(false); }
+      const list = Array.isArray(data) ? data : [];
+      setDoctors(list);
+      if (list.length > 0) setSelectedDoc(list[0].id);
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Failed to load doctors'));
+    } finally {
+      setLoading(false);
+    }
   };
 
   const loadLeaves = async () => {
     try {
       const { data } = await api.get(`/admin/doctors/${selectedDoc}/leave`);
-      setLeaves(data || []);
-    } catch { setLeaves([]); }
+      setLeaves(Array.isArray(data) ? data : []);
+    } catch {
+      setLeaves([]);
+    }
   };
 
   const handleAddLeave = async () => {
-    if (!leaveDate) return toast.error('Select a date');
+    if (!selectedDoc) return toast.error('Select a doctor');
+    if (!leaveDate) return toast.error('Select a leave date');
     setSubmitting(true);
     try {
-      const { data } = await api.post(`/admin/doctors/${selectedDoc}/leave`, { leaveDate, reason });
-      toast.success(`Leave added. ${data.affectedAppointments || 0} appointment(s) affected.`);
+      const { data } = await api.post(`/admin/doctors/${selectedDoc}/leave`, {
+        leaveDate,
+        reason: reason.trim() || undefined,
+      });
+      toast.success(`Leave added. ${data.affectedAppointments || 0} appointment(s) cancelled & notified.`);
       setLeaveDate('');
       setReason('');
       loadLeaves();
     } catch (err) {
-      toast.error(err.response?.data?.error || 'Failed');
+      toast.error(getApiErrorMessage(err, 'Failed to add leave'));
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleDelete = async (leaveId) => {
-    if (!confirm('Remove this leave?')) return;
+    if (!confirm('Remove this leave entry?')) return;
     try {
       await api.delete(`/admin/doctors/${selectedDoc}/leave/${leaveId}`);
       toast.success('Leave removed');
       loadLeaves();
-    } catch { toast.error('Failed'); }
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'Failed to remove leave'));
+    }
   };
-
-  const formatDate = (d) => new Date(d).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
 
   if (loading) return <div className="loader"><div className="spinner" /></div>;
 
   return (
     <>
       <div className="page-header">
-        <h1>Doctor Leave 🗓️</h1>
-        <p>Manage doctor leave days and handle affected appointments</p>
+        <h1>Doctor Leave</h1>
+        <p>Manage clinician leave days and automatically resolve conflicting appointments</p>
       </div>
+
       <div className="page-content">
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20, alignItems: 'start' }}>
+        <div className="two-col-grid">
           {/* Add Leave */}
-          <div className="glass-card">
-            <h3 style={{ marginBottom: 16 }}>Add Leave Day</h3>
-            <div className="input-group" style={{ marginBottom: 12 }}>
-              <label>Select Doctor</label>
-              <select className="input" value={selectedDoc || ''} onChange={(e) => setSelectedDoc(e.target.value)}>
-                {doctors.map((d) => <option key={d.id} value={d.id}>Dr. {d.user?.firstName} {d.user?.lastName}</option>)}
-              </select>
+          <div className="card">
+            <h2 className="section-title" style={{ marginBottom: 16 }}>Schedule Leave Day</h2>
+            <div className="auth-form">
+              <div className="input-group">
+                <label htmlFor="leaveDoc">Doctor</label>
+                <select
+                  id="leaveDoc"
+                  className="input"
+                  value={selectedDoc || ''}
+                  onChange={(e) => setSelectedDoc(e.target.value)}
+                >
+                  {doctors.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      Dr. {d.user?.firstName} {d.user?.lastName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="input-group">
+                <label htmlFor="leaveDateInput">Leave Date *</label>
+                <input
+                  id="leaveDateInput"
+                  type="date"
+                  className="input"
+                  value={leaveDate}
+                  onChange={(e) => setLeaveDate(e.target.value)}
+                  min={getLocalDateStr(0)}
+                />
+              </div>
+
+              <div className="input-group">
+                <label htmlFor="leaveReasonInput">Reason (optional)</label>
+                <input
+                  id="leaveReasonInput"
+                  className="input"
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  placeholder="Conference, personal leave, etc."
+                />
+              </div>
+
+              <div className="notice-box">
+                <IconAlert size={16} />
+                <span>
+                  Scheduling leave automatically cancels any confirmed or held appointments on that date and notifies affected patients.
+                </span>
+              </div>
+
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ width: '100%' }}
+                onClick={handleAddLeave}
+                disabled={submitting || !selectedDoc}
+              >
+                {submitting ? 'Scheduling...' : 'Add Leave Day'}
+              </button>
             </div>
-            <div className="input-group" style={{ marginBottom: 12 }}>
-              <label>Leave Date</label>
-              <input type="date" className="input" value={leaveDate} onChange={(e) => setLeaveDate(e.target.value)}
-                min={new Date().toISOString().split('T')[0]} />
-            </div>
-            <div className="input-group" style={{ marginBottom: 16 }}>
-              <label>Reason (optional)</label>
-              <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Personal leave, conference, etc." />
-            </div>
-            <div style={{ padding: 12, background: 'rgba(245,158,11,0.1)', borderRadius: 'var(--radius-md)', marginBottom: 16 }}>
-              <p style={{ fontSize: 13, color: 'var(--warning)' }}>⚠️ Adding leave will automatically cancel any existing appointments on that date and notify affected patients.</p>
-            </div>
-            <button className="btn btn-primary" style={{ width: '100%' }} onClick={handleAddLeave} disabled={submitting}>
-              {submitting ? 'Adding...' : 'Add Leave'}
-            </button>
           </div>
 
-          {/* Existing Leaves */}
+          {/* Scheduled Leaves */}
           <div>
-            <h3 style={{ marginBottom: 16 }}>Scheduled Leaves</h3>
+            <h2 className="section-title" style={{ marginBottom: 16 }}>Scheduled Leaves</h2>
             {leaves.length === 0 ? (
-              <div className="empty-state"><div className="empty-state-icon">📅</div><h3>No leaves scheduled</h3></div>
+              <EmptyState
+                icon={<IconCalendarOff size={20} />}
+                title="No leaves scheduled"
+                description="This doctor has no upcoming leave dates."
+              />
             ) : (
-              leaves.map((l) => (
-                <div className="glass-card" key={l.id} style={{ marginBottom: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <div>
-                    <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{formatDate(l.leaveDate)}</div>
-                    {l.reason && <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 4 }}>{l.reason}</div>}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {leaves.map((l) => (
+                  <div
+                    className="card"
+                    key={l.id}
+                    style={{ padding: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}
+                  >
+                    <div>
+                      <div style={{ fontWeight: 600, fontSize: 14 }}>{formatDateUTC(l.leaveDate)}</div>
+                      {l.reason && (
+                        <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 2 }}>
+                          {l.reason}
+                        </div>
+                      )}
+                    </div>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleDelete(l.id)}>
+                      Remove
+                    </button>
                   </div>
-                  <button className="btn btn-ghost btn-sm" style={{ color: 'var(--danger)' }} onClick={() => handleDelete(l.id)}>Remove</button>
-                </div>
-              ))
+                ))}
+              </div>
             )}
           </div>
         </div>

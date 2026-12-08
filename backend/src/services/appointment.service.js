@@ -10,14 +10,34 @@ class AppointmentService {
    * Hold a slot with advisory lock to prevent race conditions.
    */
   async holdSlot(patientId, { doctorId, appointmentDate, startTime, endTime }) {
-    const date = new Date(appointmentDate);
+    const parsedDate = new Date(appointmentDate);
     const start = new Date(startTime);
     const end = new Date(endTime);
-    const holdExpiresAt = new Date(Date.now() + HOLD_DURATION_MS);
+    if (isNaN(parsedDate.getTime()) || isNaN(start.getTime()) || isNaN(end.getTime())) {
+      throw new AppError('Invalid appointment date or time', 400);
+    }
+    if (start >= end) {
+      throw new AppError('End time must be after start time', 400);
+    }
 
-    // Validate the date is in the future
-    if (date < new Date(new Date().toISOString().split('T')[0])) {
+    const normalizedDateStr = parsedDate.toISOString().split('T')[0];
+    const date = new Date(`${normalizedDateStr}T00:00:00.000Z`);
+    const todayUtc = new Date(`${new Date().toISOString().split('T')[0]}T00:00:00.000Z`);
+    const now = new Date();
+    const holdExpiresAt = new Date(now.getTime() + HOLD_DURATION_MS);
+
+    // Validate the date is not in the past
+    if (date < todayUtc) {
       throw new AppError('Cannot book appointments in the past', 400);
+    }
+
+    // Verify doctor exists and is active
+    const doctor = await prisma.doctor.findUnique({
+      where: { id: doctorId },
+      include: { user: { select: { isActive: true } } },
+    });
+    if (!doctor || !doctor.isActive || !doctor.user?.isActive) {
+      throw new AppError('Doctor not found or inactive', 404);
     }
 
     // Check if doctor is on leave
@@ -33,13 +53,26 @@ class AppointmentService {
       // Acquire advisory lock
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(${lockKey})`;
 
-      // Check for existing booking in this slot
+      // Clean up any expired holds on this doctor's slot first
+      await tx.appointment.updateMany({
+        where: {
+          doctorId,
+          status: 'HELD',
+          holdExpiresAt: { lte: now },
+        },
+        data: { status: 'CANCELLED', cancellationReason: 'Hold expired automatically' },
+      });
+
+      // Check for overlapping booking in this slot
       const existing = await tx.appointment.findFirst({
         where: {
           doctorId,
-          startTime: start,
-          endTime: end,
-          status: { in: ['HELD', 'CONFIRMED'] },
+          startTime: { lt: end },
+          endTime: { gt: start },
+          OR: [
+            { status: 'CONFIRMED' },
+            { status: 'HELD', holdExpiresAt: { gt: now } },
+          ],
         },
       });
 
@@ -150,7 +183,7 @@ class AppointmentService {
   /**
    * Cancel an appointment.
    */
-  async cancelAppointment(appointmentId, userId, reason) {
+  async cancelAppointment(appointmentId, userId, reason, role = null) {
     const appointment = await prisma.appointment.findUnique({
       where: { id: appointmentId },
       include: {
@@ -164,7 +197,8 @@ class AppointmentService {
     // Check authorization
     const isPatient = appointment.patient.user.id === userId;
     const isDoctor = appointment.doctor.user.id === userId;
-    if (!isPatient && !isDoctor) throw new AppError('Not authorized', 403);
+    const isAdmin = role === 'ADMIN';
+    if (!isPatient && !isDoctor && !isAdmin) throw new AppError('Not authorized', 403);
 
     if (['CANCELLED', 'COMPLETED'].includes(appointment.status)) {
       throw new AppError(`Appointment is already ${appointment.status.toLowerCase()}`, 400);
@@ -197,22 +231,45 @@ class AppointmentService {
       throw new AppError('Cannot reschedule this appointment', 400);
     }
 
-    const date = new Date(newDate);
+    const parsedDate = new Date(newDate);
     const start = new Date(newStartTime);
     const end = new Date(newEndTime);
+    if (isNaN(parsedDate.getTime()) || isNaN(start.getTime()) || isNaN(end.getTime())) {
+      throw new AppError('Invalid date or time provided', 400);
+    }
+    if (start >= end) {
+      throw new AppError('End time must be after start time', 400);
+    }
+
+    const normalizedDateStr = parsedDate.toISOString().split('T')[0];
+    const date = new Date(`${normalizedDateStr}T00:00:00.000Z`);
+    const todayUtc = new Date(`${new Date().toISOString().split('T')[0]}T00:00:00.000Z`);
+    if (date < todayUtc) {
+      throw new AppError('Cannot reschedule to a past date', 400);
+    }
+
+    const leave = await prisma.doctorLeave.findUnique({
+      where: { doctorId_leaveDate: { doctorId: oldAppt.doctorId, leaveDate: date } },
+    });
+    if (leave) throw new AppError('Doctor is on leave on this date', 400);
+
+    const now = new Date();
     const lockKey = slotLockKey(oldAppt.doctorId, newStartTime);
 
     const updatedAppt = await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(${lockKey})`;
 
-      // Check new slot availability (ignoring the current appointment ID)
+      // Check new slot availability (ignoring expired holds and the current appointment ID)
       const conflict = await tx.appointment.findFirst({
         where: {
           doctorId: oldAppt.doctorId,
-          startTime: start,
-          endTime: end,
-          status: { in: ['HELD', 'CONFIRMED'] },
+          startTime: { lt: end },
+          endTime: { gt: start },
           id: { not: appointmentId },
+          OR: [
+            { status: 'CONFIRMED' },
+            { status: 'HELD', holdExpiresAt: { gt: now } },
+          ],
         },
       });
       if (conflict) throw new AppError('New slot is not available', 409);
@@ -225,6 +282,7 @@ class AppointmentService {
           startTime: start,
           endTime: end,
           status: 'CONFIRMED',
+          holdExpiresAt: null,
         },
         include: {
           doctor: { include: { user: { select: { id: true, email: true, firstName: true, lastName: true } }, specialisation: true } },

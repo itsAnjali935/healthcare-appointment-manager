@@ -7,15 +7,22 @@ class AvailabilityService {
    * Get available slots for a doctor on a specific date.
    */
   async getAvailableSlots(doctorId, dateStr) {
-    const date = new Date(dateStr);
+    const parsed = new Date(dateStr);
+    if (isNaN(parsed.getTime())) {
+      throw new AppError('Invalid date format. Use YYYY-MM-DD', 400);
+    }
+    const normalizedStr = parsed.toISOString().split('T')[0];
+    const date = new Date(`${normalizedStr}T00:00:00.000Z`);
     const dayOfWeek = date.getUTCDay();
 
     // Check doctor exists and is active
     const doctor = await prisma.doctor.findUnique({
       where: { id: doctorId },
-      include: { user: { select: { firstName: true, lastName: true } } },
+      include: { user: { select: { firstName: true, lastName: true, isActive: true } } },
     });
-    if (!doctor || !doctor.isActive) throw new AppError('Doctor not found or inactive', 404);
+    if (!doctor || !doctor.isActive || !doctor.user?.isActive) {
+      throw new AppError('Doctor not found or inactive', 404);
+    }
 
     // Check if on leave
     const leave = await prisma.doctorLeave.findUnique({
@@ -41,12 +48,16 @@ class AvailabilityService {
       date
     );
 
-    // Get existing bookings (HELD or CONFIRMED)
+    // Get existing active bookings (CONFIRMED or non-expired HELD)
+    const now = new Date();
     const bookedAppointments = await prisma.appointment.findMany({
       where: {
         doctorId,
         appointmentDate: date,
-        status: { in: ['HELD', 'CONFIRMED'] },
+        OR: [
+          { status: 'CONFIRMED' },
+          { status: 'HELD', holdExpiresAt: { gt: now } },
+        ],
       },
       select: { startTime: true, endTime: true },
     });
@@ -77,8 +88,9 @@ class AvailabilityService {
    * Get doctor leaves.
    */
   async getDoctorLeaves(doctorId) {
+    const todayUtc = new Date(`${new Date().toISOString().split('T')[0]}T00:00:00.000Z`);
     const leaves = await prisma.doctorLeave.findMany({
-      where: { doctorId, leaveDate: { gte: new Date() } },
+      where: { doctorId, leaveDate: { gte: todayUtc } },
       orderBy: { leaveDate: 'asc' },
     });
     return leaves;

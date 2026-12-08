@@ -4,7 +4,12 @@ const logger = require('../config/logger');
 
 class EmailService {
   constructor() {
-    if (env.SMTP_USER && env.SMTP_PASS) {
+    const hasValidSmtp =
+      env.SMTP_USER &&
+      env.SMTP_PASS &&
+      !env.SMTP_USER.startsWith('your-') &&
+      !env.SMTP_PASS.startsWith('your-');
+    if (hasValidSmtp) {
       this.transporter = nodemailer.createTransport({
         host: env.SMTP_HOST,
         port: env.SMTP_PORT,

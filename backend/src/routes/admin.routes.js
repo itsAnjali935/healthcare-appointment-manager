@@ -4,7 +4,7 @@ const { authorize } = require('../middleware/rbac');
 const { validate } = require('../middleware/validate');
 const {
   createDoctorSchema, updateDoctorSchema, specialisationSchema,
-  workingHoursSchema, leaveSchema,
+  workingHoursSchema, leaveSchema, updateUserStatusSchema,
 } = require('../validators/schemas');
 const prisma = require('../config/database');
 const bcrypt = require('bcryptjs');
@@ -35,21 +35,36 @@ router.get('/doctors', asyncHandler(async (req, res) => {
 // POST /api/admin/doctors
 router.post('/doctors', validate(createDoctorSchema), asyncHandler(async (req, res) => {
   const { email, password, firstName, lastName, phone, specialisationId, licenseNumber, bio } = req.body;
+  const normalizedEmail = email.trim().toLowerCase();
 
-  const existing = await prisma.user.findUnique({ where: { email } });
+  const existing = await prisma.user.findUnique({ where: { email: normalizedEmail } });
   if (existing) throw new AppError('Email already registered', 409);
 
   const passwordHash = await bcrypt.hash(password, 12);
 
   const user = await prisma.user.create({
     data: {
-      email, passwordHash, role: 'DOCTOR', firstName, lastName, phone,
-      doctor: { create: { specialisationId, licenseNumber, bio } },
+      email: normalizedEmail,
+      passwordHash,
+      role: 'DOCTOR',
+      firstName: firstName.trim(),
+      lastName: lastName.trim(),
+      phone: phone || null,
+      doctor: { create: { specialisationId, licenseNumber: licenseNumber.trim(), bio: bio || null } },
     },
-    include: { doctor: { include: { specialisation: true } } },
+    select: {
+      id: true,
+      email: true,
+      role: true,
+      firstName: true,
+      lastName: true,
+      phone: true,
+      isActive: true,
+      doctor: { include: { specialisation: true } },
+    },
   });
 
-  logger.info(`Admin created doctor: ${email}`);
+  logger.info(`Admin created doctor: ${normalizedEmail}`);
   res.status(201).json({ message: 'Doctor created', doctor: user });
 }));
 
@@ -63,17 +78,18 @@ router.put('/doctors/:id', validate(updateDoctorSchema), asyncHandler(async (req
     prisma.user.update({
       where: { id: doctor.userId },
       data: {
-        ...(firstName && { firstName }),
-        ...(lastName && { lastName }),
-        ...(phone !== undefined && { phone }),
+        ...(firstName !== undefined && { firstName: firstName.trim() }),
+        ...(lastName !== undefined && { lastName: lastName.trim() }),
+        ...(phone !== undefined && { phone: phone || null }),
+        ...(isActive !== undefined && { isActive }),
       },
     }),
     prisma.doctor.update({
       where: { id: req.params.id },
       data: {
         ...(specialisationId && { specialisationId }),
-        ...(licenseNumber && { licenseNumber }),
-        ...(bio !== undefined && { bio }),
+        ...(licenseNumber && { licenseNumber: licenseNumber.trim() }),
+        ...(bio !== undefined && { bio: bio || null }),
         ...(isActive !== undefined && { isActive }),
       },
     }),
@@ -81,7 +97,7 @@ router.put('/doctors/:id', validate(updateDoctorSchema), asyncHandler(async (req
 
   const updated = await prisma.doctor.findUnique({
     where: { id: req.params.id },
-    include: { user: { select: { firstName: true, lastName: true, email: true, phone: true } }, specialisation: true },
+    include: { user: { select: { firstName: true, lastName: true, email: true, phone: true, isActive: true } }, specialisation: true },
   });
 
   res.json({ message: 'Doctor updated', doctor: updated });
@@ -89,11 +105,13 @@ router.put('/doctors/:id', validate(updateDoctorSchema), asyncHandler(async (req
 
 // DELETE /api/admin/doctors/:id (soft delete)
 router.delete('/doctors/:id', asyncHandler(async (req, res) => {
-  await prisma.doctor.update({ where: { id: req.params.id }, data: { isActive: false } });
-  await prisma.user.update({
-    where: { id: (await prisma.doctor.findUnique({ where: { id: req.params.id } })).userId },
-    data: { isActive: false },
-  });
+  const doctor = await prisma.doctor.findUnique({ where: { id: req.params.id } });
+  if (!doctor) throw new AppError('Doctor not found', 404);
+
+  await prisma.$transaction([
+    prisma.doctor.update({ where: { id: req.params.id }, data: { isActive: false } }),
+    prisma.user.update({ where: { id: doctor.userId }, data: { isActive: false } }),
+  ]);
   res.json({ message: 'Doctor deactivated' });
 }));
 
@@ -147,6 +165,11 @@ router.post('/doctors/:id/working-hours', validate(workingHoursSchema), asyncHan
 
 // PUT /api/admin/doctors/:doctorId/working-hours/:whId
 router.put('/doctors/:doctorId/working-hours/:whId', validate(workingHoursSchema), asyncHandler(async (req, res) => {
+  const existing = await prisma.doctorWorkingHours.findFirst({
+    where: { id: req.params.whId, doctorId: req.params.doctorId },
+  });
+  if (!existing) throw new AppError('Working hours entry not found', 404);
+
   const hours = await prisma.doctorWorkingHours.update({
     where: { id: req.params.whId },
     data: req.body,
@@ -156,6 +179,11 @@ router.put('/doctors/:doctorId/working-hours/:whId', validate(workingHoursSchema
 
 // DELETE /api/admin/doctors/:doctorId/working-hours/:whId
 router.delete('/doctors/:doctorId/working-hours/:whId', asyncHandler(async (req, res) => {
+  const existing = await prisma.doctorWorkingHours.findFirst({
+    where: { id: req.params.whId, doctorId: req.params.doctorId },
+  });
+  if (!existing) throw new AppError('Working hours entry not found', 404);
+
   await prisma.doctorWorkingHours.delete({ where: { id: req.params.whId } });
   res.json({ message: 'Working hours deleted' });
 }));
@@ -191,6 +219,17 @@ router.post('/doctors/:id/leave', validate(leaveSchema), asyncHandler(async (req
       to: appt.patient.user.email,
       ...template,
     }).catch(err => logger.error('Leave notification email failed:', err.message));
+
+    prisma.notification.create({
+      data: {
+        userId: appt.patient.user.id,
+        type: 'LEAVE_NOTIFICATION',
+        channel: 'IN_APP',
+        subject: 'Doctor Leave — Appointment Cancelled',
+        body: `Dr. ${doctor.user.firstName} ${doctor.user.lastName} is on leave on ${formatDate(req.body.leaveDate)}. Your ${formatTime(appt.startTime)} appointment was cancelled.`,
+        status: 'SENT',
+      },
+    }).catch(err => logger.error('In-app leave notification failed:', err.message));
   }
 
   res.status(201).json({
@@ -202,25 +241,115 @@ router.post('/doctors/:id/leave', validate(leaveSchema), asyncHandler(async (req
 
 // DELETE /api/admin/doctors/:doctorId/leave/:leaveId
 router.delete('/doctors/:doctorId/leave/:leaveId', asyncHandler(async (req, res) => {
+  const existing = await prisma.doctorLeave.findFirst({
+    where: { id: req.params.leaveId, doctorId: req.params.doctorId },
+  });
+  if (!existing) throw new AppError('Leave entry not found', 404);
+
   await leaveService.removeLeave(req.params.leaveId);
   res.json({ message: 'Leave removed' });
 }));
 
+// ─── User Management ───
+
+// GET /api/admin/users
+router.get('/users', asyncHandler(async (req, res) => {
+  const { role, search } = req.query;
+  const where = {};
+  if (role && ['PATIENT', 'DOCTOR', 'ADMIN'].includes(role)) {
+    where.role = role;
+  }
+  if (search && search.trim()) {
+    const q = search.trim();
+    where.OR = [
+      { firstName: { contains: q, mode: 'insensitive' } },
+      { lastName: { contains: q, mode: 'insensitive' } },
+      { email: { contains: q, mode: 'insensitive' } },
+    ];
+  }
+
+  const users = await prisma.user.findMany({
+    where,
+    select: {
+      id: true,
+      email: true,
+      role: true,
+      firstName: true,
+      lastName: true,
+      phone: true,
+      isActive: true,
+      createdAt: true,
+      patient: { select: { id: true, gender: true, dateOfBirth: true } },
+      doctor: { select: { id: true, licenseNumber: true, isActive: true, specialisation: { select: { name: true } } } },
+    },
+    orderBy: { createdAt: 'desc' },
+  });
+
+  res.json(users);
+}));
+
+// PUT /api/admin/users/:id/status
+router.put('/users/:id/status', validate(updateUserStatusSchema), asyncHandler(async (req, res) => {
+  if (req.params.id === req.user.id && !req.body.isActive) {
+    throw new AppError('You cannot deactivate your own account', 400);
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { id: req.params.id },
+    include: { doctor: true },
+  });
+  if (!user) throw new AppError('User not found', 404);
+
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({
+      where: { id: req.params.id },
+      data: { isActive: req.body.isActive },
+    });
+    if (user.doctor) {
+      await tx.doctor.update({
+        where: { id: user.doctor.id },
+        data: { isActive: req.body.isActive },
+      });
+    }
+  });
+
+  res.json({ message: `User ${req.body.isActive ? 'activated' : 'deactivated'}` });
+}));
+
 // ─── Dashboard stats ───
 router.get('/stats', asyncHandler(async (req, res) => {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
+  const todayStr = new Date().toISOString().split('T')[0];
+  const today = new Date(`${todayStr}T00:00:00.000Z`);
   const tomorrow = new Date(today);
-  tomorrow.setDate(tomorrow.getDate() + 1);
+  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
 
-  const [totalDoctors, totalPatients, todayAppointments, totalAppointments] = await Promise.all([
+  const [
+    totalDoctors,
+    totalPatients,
+    todayAppointments,
+    totalAppointments,
+    confirmedAppointments,
+    completedAppointments,
+    cancelledAppointments,
+  ] = await Promise.all([
     prisma.doctor.count({ where: { isActive: true } }),
     prisma.patient.count(),
     prisma.appointment.count({ where: { appointmentDate: { gte: today, lt: tomorrow }, status: 'CONFIRMED' } }),
     prisma.appointment.count(),
+    prisma.appointment.count({ where: { status: 'CONFIRMED' } }),
+    prisma.appointment.count({ where: { status: 'COMPLETED' } }),
+    prisma.appointment.count({ where: { status: 'CANCELLED' } }),
   ]);
 
-  res.json({ totalDoctors, totalPatients, todayAppointments, totalAppointments });
+  res.json({
+    totalDoctors,
+    totalPatients,
+    todayAppointments,
+    totalAppointments,
+    confirmedAppointments,
+    completedAppointments,
+    cancelledAppointments,
+  });
 }));
 
 module.exports = router;

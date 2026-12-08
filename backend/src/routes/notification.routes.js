@@ -16,8 +16,24 @@ router.get('/', asyncHandler(async (req, res) => {
   res.json(notifications);
 }));
 
+// PUT /api/notifications/read-all — Mark all user notifications as read
+router.put('/read-all', asyncHandler(async (req, res) => {
+  await prisma.notification.updateMany({
+    where: { userId: req.user.id, sentAt: null },
+    data: { sentAt: new Date() },
+  });
+  res.json({ message: 'All notifications marked as read' });
+}));
+
 // PUT /api/notifications/:id/read — Mark as read (by updating sentAt)
 router.put('/:id/read', asyncHandler(async (req, res) => {
+  const notif = await prisma.notification.findFirst({
+    where: { id: req.params.id, userId: req.user.id },
+  });
+  if (!notif) {
+    return res.status(404).json({ error: 'Notification not found' });
+  }
+
   await prisma.notification.update({
     where: { id: req.params.id },
     data: { sentAt: new Date() },

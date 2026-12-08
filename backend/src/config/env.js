@@ -11,10 +11,10 @@ const env = {
   DATABASE_URL: process.env.DATABASE_URL,
 
   // JWT
-  JWT_SECRET: process.env.JWT_SECRET,
+  JWT_SECRET: process.env.JWT_SECRET || process.env.JWT_ACCESS_SECRET,
   JWT_REFRESH_SECRET: process.env.JWT_REFRESH_SECRET,
-  JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || '15m',
-  JWT_REFRESH_EXPIRES_IN: process.env.JWT_REFRESH_EXPIRES_IN || '7d',
+  JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || process.env.JWT_ACCESS_EXPIRY || '15m',
+  JWT_REFRESH_EXPIRES_IN: process.env.JWT_REFRESH_EXPIRES_IN || process.env.JWT_REFRESH_EXPIRY || '7d',
 
   // Redis
   REDIS_HOST: process.env.REDIS_HOST || 'localhost',
@@ -45,7 +45,7 @@ const env = {
 
 // Validate required vars in production
 if (env.isProd()) {
-  const missing = requiredVars.filter(v => !process.env[v]);
+  const missing = requiredVars.filter(v => !env[v]);
   if (missing.length > 0) {
     console.error(`❌ Missing required environment variables: ${missing.join(', ')}`);
     process.exit(1);

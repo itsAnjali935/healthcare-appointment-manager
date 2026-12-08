@@ -70,6 +70,28 @@ router.post('/:id/confirm', authorize('PATIENT'), validate(confirmAppointmentSch
   aiService.generatePreVisitSummary(appointment.id)
     .catch(err => logger.error('AI pre-visit generation failed:', err.message));
 
+  // Create in-app notifications for patient and doctor
+  prisma.notification.createMany({
+    data: [
+      {
+        userId: appointment.patient.user.id,
+        type: 'BOOKING_CONFIRMATION',
+        channel: 'IN_APP',
+        subject: 'Appointment Confirmed',
+        body: `Confirmed appointment with Dr. ${doctorName} on ${dateStr} at ${timeStr}.`,
+        status: 'SENT',
+      },
+      {
+        userId: appointment.doctor.user.id,
+        type: 'BOOKING_CONFIRMATION',
+        channel: 'IN_APP',
+        subject: 'New Appointment Scheduled',
+        body: `New appointment with ${patientName} on ${dateStr} at ${timeStr}.`,
+        status: 'SENT',
+      },
+    ],
+  }).catch(err => logger.error('In-app booking notification failed:', err.message));
+
   res.json({ message: 'Appointment confirmed', appointment });
 }));
 
@@ -91,7 +113,7 @@ router.get('/:id', asyncHandler(async (req, res) => {
 // PUT /api/appointments/:id/cancel — Cancel
 router.put('/:id/cancel', validate(cancelAppointmentSchema), asyncHandler(async (req, res) => {
   const appointment = await appointmentService.cancelAppointment(
-    req.params.id, req.user.id, req.body.reason
+    req.params.id, req.user.id, req.body.reason, req.user.role
   );
 
   // Send cancellation emails
@@ -119,6 +141,27 @@ router.put('/:id/cancel', validate(cancelAppointmentSchema), asyncHandler(async 
     .catch(err => logger.error('Calendar delete (patient) failed:', err.message));
   calendarService.deleteEvent(appointment.doctor.user.id, appointment.id)
     .catch(err => logger.error('Calendar delete (doctor) failed:', err.message));
+
+  prisma.notification.createMany({
+    data: [
+      {
+        userId: appointment.patient.user.id,
+        type: 'CANCELLATION',
+        channel: 'IN_APP',
+        subject: 'Appointment Cancelled',
+        body: `Appointment with Dr. ${doctorName} on ${dateStr} at ${timeStr} was cancelled.`,
+        status: 'SENT',
+      },
+      {
+        userId: appointment.doctor.user.id,
+        type: 'CANCELLATION',
+        channel: 'IN_APP',
+        subject: 'Appointment Cancelled',
+        body: `Appointment with ${patientName} on ${dateStr} at ${timeStr} was cancelled.`,
+        status: 'SENT',
+      },
+    ],
+  }).catch(err => logger.error('In-app cancel notification failed:', err.message));
 
   res.json({ message: 'Appointment cancelled', appointment });
 }));
@@ -164,6 +207,27 @@ router.put('/:id/reschedule', authorize('PATIENT'), validate(rescheduleAppointme
   calendarService.updateEvent(updatedAppt.doctor.user.id, updatedAppt.id, eventData)
     .catch(err => logger.error('Calendar reschedule (doctor) failed:', err.message));
 
+  prisma.notification.createMany({
+    data: [
+      {
+        userId: updatedAppt.patient.user.id,
+        type: 'RESCHEDULE',
+        channel: 'IN_APP',
+        subject: 'Appointment Rescheduled',
+        body: `Appointment with Dr. ${doctorName} moved from ${oldDateStr} ${oldTimeStr} to ${newDateStr} at ${newTimeStr}.`,
+        status: 'SENT',
+      },
+      {
+        userId: updatedAppt.doctor.user.id,
+        type: 'RESCHEDULE',
+        channel: 'IN_APP',
+        subject: 'Appointment Rescheduled',
+        body: `${patientName} rescheduled appointment to ${newDateStr} at ${newTimeStr}.`,
+        status: 'SENT',
+      },
+    ],
+  }).catch(err => logger.error('In-app reschedule notification failed:', err.message));
+
   res.json({ message: 'Appointment rescheduled', appointment: updatedAppt });
 }));
 
@@ -180,13 +244,21 @@ router.post('/:id/visit-notes', authorize('DOCTOR'), validate(visitNoteSchema), 
   const appointment = await prisma.appointment.findUnique({ where: { id: req.params.id } });
   if (!appointment) throw new AppError('Appointment not found', 404);
   if (appointment.doctorId !== req.user.doctorId) throw new AppError('Not authorized', 403);
+  if (!['CONFIRMED', 'COMPLETED'].includes(appointment.status)) {
+    throw new AppError('Visit notes can only be added to confirmed or completed appointments', 400);
+  }
 
-  const visitNote = await prisma.visitNote.create({
-    data: {
+  const visitNote = await prisma.visitNote.upsert({
+    where: { appointmentId: req.params.id },
+    update: {
+      clinicalNotes: req.body.clinicalNotes,
+      diagnosis: req.body.diagnosis || null,
+    },
+    create: {
       appointmentId: req.params.id,
       doctorId: req.user.doctorId,
       clinicalNotes: req.body.clinicalNotes,
-      diagnosis: req.body.diagnosis,
+      diagnosis: req.body.diagnosis || null,
     },
   });
 
@@ -199,6 +271,7 @@ router.post('/:id/visit-notes', authorize('DOCTOR'), validate(visitNoteSchema), 
 
 // GET /api/appointments/:id/visit-notes
 router.get('/:id/visit-notes', asyncHandler(async (req, res) => {
+  await appointmentService.getAppointmentById(req.params.id, req.user.id);
   const note = await prisma.visitNote.findUnique({ where: { appointmentId: req.params.id } });
   res.json(note);
 }));
@@ -217,6 +290,7 @@ router.post('/:id/prescriptions', authorize('DOCTOR'), validate(prescriptionSche
 
 // GET /api/appointments/:id/ai-summary/:type
 router.get('/:id/ai-summary/:type', asyncHandler(async (req, res) => {
+  await appointmentService.getAppointmentById(req.params.id, req.user.id);
   const type = req.params.type.toUpperCase();
   if (!['PRE_VISIT', 'POST_VISIT'].includes(type)) {
     throw new AppError('Invalid summary type', 400);

@@ -14,6 +14,9 @@ function errorHandler(err, req, res, _next) {
     const field = err.meta?.target?.join(', ') || 'field';
     return res.status(409).json({ error: `A record with this ${field} already exists.` });
   }
+  if (err.code === 'P2003') {
+    return res.status(409).json({ error: 'Cannot complete operation because this record is referenced by other records.' });
+  }
   if (err.code === 'P2025') {
     return res.status(404).json({ error: 'Record not found.' });
   }

@@ -1,6 +1,9 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../../api/client';
+import EmptyState from '../../components/ui/EmptyState';
+import { IconStethoscope, IconArrowRight } from '../../components/ui/Icons';
+import { DAY_SHORT } from '../../utils/formatters';
 
 export default function SearchDoctors() {
   const [doctors, setDoctors] = useState([]);
@@ -8,98 +11,152 @@ export default function SearchDoctors() {
   const [search, setSearch] = useState('');
   const [specFilter, setSpecFilter] = useState('');
   const [loading, setLoading] = useState(true);
+  const [filtering, setFiltering] = useState(false);
   const navigate = useNavigate();
 
   useEffect(() => {
-    loadData();
+    loadInitialData();
   }, []);
 
   useEffect(() => {
-    const timer = setTimeout(() => loadDoctors(), 300);
+    const timer = setTimeout(() => {
+      loadDoctors();
+    }, 250);
     return () => clearTimeout(timer);
   }, [search, specFilter]);
 
-  const loadData = async () => {
+  const loadInitialData = async () => {
     try {
       const [docRes, specRes] = await Promise.all([
         api.get('/doctors'),
-        api.get('/admin/specialisations').catch(() => ({ data: [] })),
+        api.get('/doctors/specialisations').catch(() => ({ data: [] })),
       ]);
       setDoctors(docRes.data.doctors || []);
       setSpecialisations(Array.isArray(specRes.data) ? specRes.data : []);
     } catch (err) {
-      console.error(err);
+      console.error('Failed to load doctors:', err);
     } finally {
       setLoading(false);
     }
   };
 
   const loadDoctors = async () => {
+    setFiltering(true);
     try {
       const params = new URLSearchParams();
-      if (search) params.set('search', search);
+      if (search.trim()) params.set('search', search.trim());
       if (specFilter) params.set('specialisation', specFilter);
       const { data } = await api.get(`/doctors?${params}`);
       setDoctors(data.doctors || []);
     } catch (err) {
-      console.error(err);
+      console.error('Doctor search error:', err);
+    } finally {
+      setFiltering(false);
     }
   };
-
-  const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
   if (loading) return <div className="loader"><div className="spinner" /></div>;
 
   return (
     <>
       <div className="page-header">
-        <h1>Find a Doctor 🔍</h1>
-        <p>Search by name or specialisation and book your appointment</p>
+        <h1>Doctor Directory</h1>
+        <p>Browse active clinicians by name or medical specialisation</p>
       </div>
+
       <div className="page-content">
         <div className="search-bar">
           <input
-            className="input" placeholder="Search by doctor name..."
-            value={search} onChange={(e) => setSearch(e.target.value)}
+            className="input"
+            aria-label="Search doctors by name"
+            placeholder="Search by doctor name..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
           />
-          <select className="input" style={{ maxWidth: 220 }} value={specFilter} onChange={(e) => setSpecFilter(e.target.value)}>
+          <select
+            className="input"
+            aria-label="Filter by specialisation"
+            style={{ maxWidth: 240 }}
+            value={specFilter}
+            onChange={(e) => setSpecFilter(e.target.value)}
+          >
             <option value="">All Specialisations</option>
-            {specialisations.map((s) => <option key={s.id} value={s.name}>{s.name}</option>)}
+            {specialisations.map((s) => (
+              <option key={s.id} value={s.name}>
+                {s.name}
+              </option>
+            ))}
           </select>
+          {(search || specFilter) && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setSearch('');
+                setSpecFilter('');
+              }}
+            >
+              Clear
+            </button>
+          )}
         </div>
 
-        {doctors.length === 0 ? (
-          <div className="empty-state">
-            <div className="empty-state-icon">🩺</div>
-            <h3>No doctors found</h3>
-            <p>Try adjusting your search criteria</p>
-          </div>
+        {filtering && doctors.length === 0 ? (
+          <div className="loader"><div className="spinner" /></div>
+        ) : doctors.length === 0 ? (
+          <EmptyState
+            icon={<IconStethoscope size={20} />}
+            title="No doctors match your search"
+            description="Try clearing the filters or searching a different specialisation."
+          />
         ) : (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: 16 }}>
-            {doctors.map((doc) => (
-              <div className="doctor-card" key={doc.id} onClick={() => navigate(`/patient/book/${doc.id}`)}>
-                <div className="doctor-header">
-                  <div className="doctor-avatar">
-                    {doc.user?.firstName?.[0]}{doc.user?.lastName?.[0]}
-                  </div>
+          <div className="cards-grid">
+            {doctors.map((doc) => {
+              const bioText = doc.bio || '';
+              const shortBio = bioText.length > 130 ? `${bioText.slice(0, 130)}...` : bioText;
+              const initials = `${doc.user?.firstName?.[0] || ''}${doc.user?.lastName?.[0] || ''}`.toUpperCase();
+
+              return (
+                <div className="doctor-card" key={doc.id}>
                   <div>
-                    <div className="doctor-name">Dr. {doc.user?.firstName} {doc.user?.lastName}</div>
-                    <div className="doctor-spec">{doc.specialisation?.name}</div>
+                    <div className="doctor-header">
+                      <div className="doctor-avatar">{initials}</div>
+                      <div>
+                        <div className="doctor-name">
+                          Dr. {doc.user?.firstName} {doc.user?.lastName}
+                        </div>
+                        <div className="doctor-spec">{doc.specialisation?.name}</div>
+                      </div>
+                    </div>
+
+                    {shortBio && (
+                      <p style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 14, lineHeight: 1.5 }}>
+                        {shortBio}
+                      </p>
+                    )}
+
+                    {doc.workingHours?.length > 0 && (
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 16 }}>
+                        {doc.workingHours.map((wh) => (
+                          <span key={wh.id} className="badge badge-neutral" style={{ fontSize: 11 }}>
+                            {DAY_SHORT[wh.dayOfWeek]} {wh.startTime}–{wh.endTime}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
+
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    style={{ width: '100%' }}
+                    onClick={() => navigate(`/patient/book/${doc.id}`)}
+                  >
+                    Book Appointment <IconArrowRight size={14} />
+                  </button>
                 </div>
-                {doc.bio && <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 12, lineHeight: 1.5 }}>{doc.bio.slice(0, 120)}...</p>}
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  {doc.workingHours?.map((wh) => (
-                    <span key={wh.id} className="badge badge-info" style={{ fontSize: 11 }}>
-                      {dayNames[wh.dayOfWeek]} {wh.startTime}-{wh.endTime}
-                    </span>
-                  ))}
-                </div>
-                <button className="btn btn-primary btn-sm" style={{ marginTop: 16, width: '100%' }}>
-                  Book Appointment →
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

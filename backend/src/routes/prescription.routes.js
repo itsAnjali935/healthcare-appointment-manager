@@ -26,6 +26,12 @@ router.get('/reminders', asyncHandler(async (req, res) => {
 // GET /api/prescriptions/:id
 router.get('/:id', asyncHandler(async (req, res) => {
   const prescription = await prescriptionService.getPrescriptionById(req.params.id);
+  const isOwnerPatient = req.user.patientId && prescription.patientId === req.user.patientId;
+  const isPrescribingDoctor = req.user.doctorId && prescription.doctorId === req.user.doctorId;
+  const isAdmin = req.user.role === 'ADMIN';
+  if (!isOwnerPatient && !isPrescribingDoctor && !isAdmin) {
+    return res.status(403).json({ error: 'Not authorized to view this prescription' });
+  }
   res.json(prescription);
 }));
 

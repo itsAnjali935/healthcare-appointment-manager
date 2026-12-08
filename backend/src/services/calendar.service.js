@@ -5,7 +5,12 @@ const logger = require('../config/logger');
 
 class CalendarService {
   constructor() {
-    this.enabled = !!(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
+    this.enabled = Boolean(
+      env.GOOGLE_CLIENT_ID &&
+      env.GOOGLE_CLIENT_SECRET &&
+      !env.GOOGLE_CLIENT_ID.startsWith('your-') &&
+      !env.GOOGLE_CLIENT_SECRET.startsWith('your-')
+    );
     if (this.enabled) {
       logger.info('✅ Google Calendar integration enabled');
     } else {
@@ -94,7 +99,7 @@ class CalendarService {
 
     try {
       const record = await prisma.calendarEvent.findFirst({
-        where: { appointmentId, userId, status: 'CREATED' },
+        where: { appointmentId, userId, status: { in: ['CREATED', 'UPDATED'] } },
       });
       if (!record || !record.googleEventId) return null;
 

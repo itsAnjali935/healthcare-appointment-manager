@@ -14,6 +14,7 @@ const doctorRoutes = require('./routes/doctor.routes');
 const calendarRoutes = require('./routes/calendar.routes');
 const notificationRoutes = require('./routes/notification.routes');
 const prescriptionRoutes = require('./routes/prescription.routes');
+const cronRoutes = require('./routes/cron.routes');
 
 const app = express();
 
@@ -47,6 +48,7 @@ app.use('/api/doctors', doctorRoutes);
 app.use('/api/calendar', calendarRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/prescriptions', prescriptionRoutes);
+app.use('/api/cron', cronRoutes);
 
 // ─── 404 Handler ───
 app.use('/api/*', (req, res) => {
@@ -58,9 +60,11 @@ app.use(errorHandler);
 
 // ─── Start Server ───
 const PORT = env.PORT;
-app.listen(PORT, () => {
-  logger.info(`🚀 Healthcare API running on port ${PORT} (${env.NODE_ENV})`);
-  logger.info(`📍 API: http://localhost:${PORT}/api/health`);
-});
+if (require.main === module) {
+  app.listen(PORT, () => {
+    logger.info(`🚀 Healthcare API running on port ${PORT} (${env.NODE_ENV})`);
+    logger.info(`📍 API: http://localhost:${PORT}/api/health`);
+  });
+}
 
 module.exports = app;
